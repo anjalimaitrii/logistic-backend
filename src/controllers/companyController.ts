@@ -34,6 +34,38 @@ export const createCompany = async (req: Request, res: Response, next: NextFunct
   }
 };
 
+// Corrects a company after registration — most often a TPIN that was not to hand
+// at the time. Only the fields the registration form owns are written, each by
+// its own path, so the linked clients and accounting fields set elsewhere stay.
+export const updateCompany = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { companyName, tpinNumber, address, accounting } = req.body;
+
+    if (companyName !== undefined && !String(companyName).trim()) {
+      res.status(400).json({ message: "Company name is required" });
+      return;
+    }
+
+    const set: Record<string, unknown> = {};
+    if (companyName !== undefined) set.companyName = String(companyName).trim();
+    if (tpinNumber !== undefined) set.tpinNumber = String(tpinNumber).trim();
+    for (const key of ["street", "country", "state", "city"] as const) {
+      if (address?.[key] !== undefined) set[`address.${key}`] = address[key];
+    }
+    if (accounting?.billingName !== undefined) set["accounting.billingName"] = accounting.billingName;
+
+    const company = await Company.findByIdAndUpdate(req.params.id, { $set: set }, { new: true, runValidators: true });
+    if (!company) {
+      res.status(404).json({ message: "Company not found" });
+      return;
+    }
+
+    res.status(200).json({ message: "Company updated successfully", company });
+  } catch (error: any) {
+    next(error);
+  }
+};
+
 export const getCompanies = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const companies = await Company.find().populate("clients").sort({ createdAt: -1 });
