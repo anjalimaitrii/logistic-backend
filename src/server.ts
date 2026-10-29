@@ -5,6 +5,7 @@ import connectDB from './config/db.js';
 import { initSocket } from './socket.js';
 import { startNightAlertCron } from './services/nightAlertService.js';
 import { startTrakzeeSyncCron } from './services/trakzeeSync.js';
+import { startWeeklyBackupCron } from './services/weeklyBackup.js';
 
 connectDB();
 
@@ -17,4 +18,5 @@ httpServer.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
   startNightAlertCron();
   startTrakzeeSyncCron();
+  startWeeklyBackupCron();
 });
