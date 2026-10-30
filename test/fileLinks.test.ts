@@ -1,0 +1,43 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { s3KeyOf, repairFileName } from "../src/lib/fileLinks.js";
+
+const BUCKET = "fleet-logistics";
+
+test("the key is read from a link to our bucket", () => {
+  assert.equal(
+    s3KeyOf(`https://${BUCKET}.s3.ap-south-1.amazonaws.com/job-attachments/abc-123.jpeg`, BUCKET),
+    "job-attachments/abc-123.jpeg"
+  );
+});
+
+test("an encoded key is decoded", () => {
+  assert.equal(
+    s3KeyOf(`https://${BUCKET}.s3.ap-south-1.amazonaws.com/job-attachments/a%20b.pdf`, BUCKET),
+    "job-attachments/a b.pdf"
+  );
+});
+
+test("a link to any other host is not ours to sign", () => {
+  assert.equal(s3KeyOf("https://other-bucket.s3.ap-south-1.amazonaws.com/x.jpeg", BUCKET), "");
+  assert.equal(s3KeyOf("https://example.com/x.jpeg", BUCKET), "");
+});
+
+test("an unreadable link has no key", () => {
+  assert.equal(s3KeyOf("not a url", BUCKET), "");
+});
+
+test("a UTF-8 name read as Latin-1 is put back", () => {
+  // "–" (en dash) is three UTF-8 bytes; read as Latin-1 they become "â" and two controls.
+  const garbled = Buffer.from("Invoice INV-001–INV-003.pdf", "utf8").toString("latin1");
+  assert.equal(repairFileName(garbled), "Invoice INV-001–INV-003.pdf");
+});
+
+test("a plain ASCII name is left alone", () => {
+  assert.equal(repairFileName("WhatsApp Image 2026-07-23 at 2.04.10 PM.jpeg"), "WhatsApp Image 2026-07-23 at 2.04.10 PM.jpeg");
+});
+
+test("a name that is really Latin-1 is left alone", () => {
+  // "café" is valid on its own — re-reading it would break it, not fix it.
+  assert.equal(repairFileName("café.pdf"), "café.pdf");
+});

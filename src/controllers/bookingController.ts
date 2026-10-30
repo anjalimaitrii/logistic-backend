@@ -2,6 +2,8 @@ import { Request, Response, NextFunction } from "express";
 import mongoose from "mongoose";
 import Booking from "../models/Booking.js";
 import { invoiceGroupProblem } from "../lib/invoiceGroup.js";
+import { repairFileName } from "../lib/fileLinks.js";
+import { signedLink } from "../services/fileLinks.js";
 import Client from "../models/Client.js";
 import Notification from "../models/Notification.js";
 import { getIo } from "../socket.js";
@@ -873,6 +875,44 @@ export const ungroupInvoice = async (req: Request, res: Response, next: NextFunc
       { $unset: { invoiceGroupId: 1, invoicedAt: 1 } }
     );
     res.status(200).json({ released: result.modifiedCount });
+  } catch (error: any) {
+    next(error);
+  }
+};
+
+// GET /api/bookings/:id/attachments — the trip's proof-of-delivery files, with
+// links that open. The bucket is private, so each link is signed and short-
+// lived; a client gets them only for a booking they or their company hold.
+export const getBookingAttachments = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const user = (req as any).user;
+    const booking: any = await Booking.findById(req.params.id).select("clientId attachments").lean();
+    if (!booking) {
+      res.status(404).json({ message: "Booking not found" });
+      return;
+    }
+
+    if (user?.role !== "admin") {
+      const owner: any = await Client.findById(booking.clientId).select("company").lean();
+      const sameClient = String(booking.clientId) === String(user?.id);
+      const sameCompany = !!user?.company && String(owner?.company || "") === String(user.company);
+      if (!sameClient && !sameCompany) {
+        res.status(403).json({ message: "Forbidden" });
+        return;
+      }
+    }
+
+    const files = await Promise.all(
+      (booking.attachments || [])
+        .filter((a: any) => a?.url)
+        .map(async (a: any) => ({
+          name: repairFileName(a.name || ""),
+          type: a.type || "",
+          size: a.size || 0,
+          url: await signedLink(a.url),
+        }))
+    );
+    res.status(200).json({ files });
   } catch (error: any) {
     next(error);
   }

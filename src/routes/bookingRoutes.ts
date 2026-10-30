@@ -1,5 +1,5 @@
 import express from "express";
-import { createBooking, getBookings, getBookingById, updateBookingStatus, updateBooking, changeDropoffAddress, saveTripStats, cancelBooking, markReturning, groupInvoice, ungroupInvoice } from "../controllers/bookingController.js";
+import { createBooking, getBookings, getBookingById, updateBookingStatus, updateBooking, changeDropoffAddress, saveTripStats, cancelBooking, markReturning, groupInvoice, ungroupInvoice, getBookingAttachments } from "../controllers/bookingController.js";
 import { requireRole } from "../middleware/auth.js";
 
 const router = express.Router();
@@ -13,6 +13,7 @@ router.delete("/invoice-group/:groupId", requireRole("admin"), ungroupInvoice);
 router.post("/", createBooking);            // client books under own account
 router.get("/", getBookings);               // client sees only their company's bookings
 router.get("/:id", getBookingById);
+router.get("/:id/attachments", getBookingAttachments); // signed POD links, owner-scoped
 router.delete("/:id", cancelBooking);       // cancel = hard delete (client: own + not started)
 
 // Admin-only operations:

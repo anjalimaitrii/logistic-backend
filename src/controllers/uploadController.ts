@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import { randomUUID } from "crypto";
 import path from "path";
+import { repairFileName } from "../lib/fileLinks.js";
 
 const s3 = new S3Client({
   region: process.env.AWS_REGION || "ap-south-1",
@@ -36,7 +37,8 @@ export const uploadFiles = async (req: Request, res: Response): Promise<void> =>
         }));
 
         const url = `https://${BUCKET}.s3.${process.env.AWS_REGION || "ap-south-1"}.amazonaws.com/${key}`;
-        return { name: file.originalname, url, size: file.size, type: file.mimetype };
+        // The upload reads the name as Latin-1; put a UTF-8 name ("INV-001–INV-003") back.
+        return { name: repairFileName(file.originalname), url, size: file.size, type: file.mimetype };
       })
     );
 
