@@ -1,10 +1,14 @@
 import express from "express";
-import { createBooking, getBookings, getBookingById, updateBookingStatus, updateBooking, changeDropoffAddress, saveTripStats, cancelBooking, markReturning } from "../controllers/bookingController.js";
+import { createBooking, getBookings, getBookingById, updateBookingStatus, updateBooking, changeDropoffAddress, saveTripStats, cancelBooking, markReturning, groupInvoice, ungroupInvoice } from "../controllers/bookingController.js";
 import { requireRole } from "../middleware/auth.js";
 
 const router = express.Router();
 
 // requireAuth is already applied to /api/bookings in routes/index.ts.
+// Combined invoices — admin-only, and declared ahead of the "/:id" routes.
+router.post("/invoice-group", requireRole("admin"), groupInvoice);
+router.delete("/invoice-group/:groupId", requireRole("admin"), ungroupInvoice);
+
 // Client-accessible (scoped inside the controllers):
 router.post("/", createBooking);            // client books under own account
 router.get("/", getBookings);               // client sees only their company's bookings

@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from "express";
+import mongoose from "mongoose";
 import Booking from "../models/Booking.js";
+import { invoiceGroupProblem } from "../lib/invoiceGroup.js";
 import Client from "../models/Client.js";
 import Notification from "../models/Notification.js";
 import { getIo } from "../socket.js";
@@ -815,4 +817,63 @@ export const markReturning = async (req: Request, res: Response, next: NextFunct
 
     res.status(200).json({ message: "Return recorded.", booking: updated, extraLegs, financials });
   } catch (error: any) { next(error); }
+};
+
+// POST /api/bookings/invoice-group — put trips of one company on a single
+// combined invoice. All of them move together or none do, so a group is never
+// half-written; a group the selection was taken from that is left with a single
+// trip stops being a combined invoice.
+export const groupInvoice = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const ids: string[] = Array.isArray(req.body?.bookingIds)
+      ? [...new Set<string>(req.body.bookingIds.map(String))]
+      : [];
+    const bookings: any[] = await Booking.find({ _id: { $in: ids } })
+      .select("tripId tripStatus withTax finalAmount clientId invoiceGroupId")
+      .populate("clientId", "company")
+      .lean();
+
+    const problem = invoiceGroupProblem(
+      ids.length,
+      bookings.map((b) => ({
+        label: b.tripId || `#${String(b._id).slice(-6).toUpperCase()}`,
+        partyKey: String(b.clientId?.company || b.clientId?._id || ""),
+        tripStatus: b.tripStatus,
+        withTax: b.withTax,
+        finalAmount: b.finalAmount,
+      }))
+    );
+    if (problem) {
+      res.status(400).json({ message: problem });
+      return;
+    }
+
+    const invoiceGroupId = new mongoose.Types.ObjectId().toString();
+    const previous = [...new Set(bookings.map((b) => b.invoiceGroupId).filter(Boolean))];
+    await Booking.updateMany({ _id: { $in: ids } }, { $set: { invoiceGroupId } });
+    for (const old of previous) {
+      if ((await Booking.countDocuments({ invoiceGroupId: old })) < 2) {
+        await Booking.updateMany({ invoiceGroupId: old }, { $unset: { invoiceGroupId: 1 } });
+      }
+    }
+
+    res.status(200).json({ invoiceGroupId, bookingIds: ids });
+  } catch (error: any) {
+    next(error);
+  }
+};
+
+// DELETE /api/bookings/invoice-group/:groupId — split a combined invoice back
+// into one invoice per trip. The combined invoice is void, so its trips are no
+// longer raised either: each can be invoiced again, alone or in a new group.
+export const ungroupInvoice = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const result = await Booking.updateMany(
+      { invoiceGroupId: req.params.groupId },
+      { $unset: { invoiceGroupId: 1, invoicedAt: 1 } }
+    );
+    res.status(200).json({ released: result.modifiedCount });
+  } catch (error: any) {
+    next(error);
+  }
 };

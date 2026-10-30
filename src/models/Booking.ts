@@ -45,6 +45,12 @@ export interface IBooking extends Document {
   // Client TPIN as printed on the invoice. Absent means the company record's
   // TPIN is used; set when it was missing or wrong there at invoicing time.
   invoiceTpin?: string;
+  // Shared by trips of one company billed on a single combined invoice. Absent
+  // for a trip invoiced on its own.
+  invoiceGroupId?: string;
+  // When the invoice was first printed — the moment it counts as raised. Typing
+  // a date or ZRA number into the drawer does not set it; only a print does.
+  invoicedAt?: Date;
   status: string;
   statusBeforePaid?: string; // status prior to being auto-marked "paid" by a ledger payment
   tripStatus?: string;
@@ -148,6 +154,8 @@ const BookingSchema: Schema = new Schema(
     zraInvoiceNo: { type: String, default: "" },
     invoiceDate: { type: Date },
     invoiceTpin: { type: String },
+    invoiceGroupId: { type: String },
+    invoicedAt: { type: Date },
     status: { type: String, default: "pending" },
     statusBeforePaid: { type: String },
     tripStatus: { type: String },
