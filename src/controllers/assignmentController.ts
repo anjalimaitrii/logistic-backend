@@ -166,6 +166,16 @@ export const updateAssignment = async (req: Request, res: Response, next: NextFu
       closedOnAssign = acquired.closedOnAssign;
     }
 
+    // The driver and truck profiles show "Assigned On" from this field, and order
+    // their history by it. A job handed to a new driver or truck reaches THEM
+    // today, not on the day it was first assigned to somebody else. The original
+    // assignment stays on record in the booking timeline ("Driver Assigned").
+    const truckChanged =
+      truckId !== undefined && String(truckId || "") !== String(assignment.truckId || "");
+    if (isHandover || truckChanged) {
+      updateFields.assignedAt = new Date();
+    }
+
     const updated = await Assignment.findOneAndUpdate(
       { bookingId },
       updateFields,
