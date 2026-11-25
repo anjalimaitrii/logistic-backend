@@ -532,7 +532,16 @@ export const updateBookingStatus = async (req: Request, res: Response, next: Nex
         throw promoteErr;
       }
 
-      // File the completed trip: with tax → Invoice (inv-xxx), without → Cash (cash-xxx)
+      // File the completed trip: with tax → Invoice (inv-xxx), without → Cash (cash-xxx).
+      // Only once it also has a POD number; without one it waits on Jobs.
+      try {
+        await fileCompletedBooking(updatedBooking);
+      } catch (fileErr) {
+        console.error("Invoice/Cash filing failed (non-critical):", fileErr);
+      }
+    } else if (deliveryOrders !== undefined) {
+      // POD number sent for a trip that may already be finished — that is what
+      // makes it a Completed Job. A no-op while the trip is still running.
       try {
         await fileCompletedBooking(updatedBooking);
       } catch (fileErr) {
@@ -601,6 +610,17 @@ export const updateBooking = async (req: Request, res: Response, next: NextFunct
           },
         },
       });
+    }
+
+    // A finished trip waits on Jobs until its POD number is filled in — usually
+    // through this route. The moment it has one, it becomes a Completed Job and
+    // takes its INV/CASH id. Does nothing for a trip that is not finished yet.
+    if (updateData.deliveryOrders !== undefined) {
+      try {
+        await fileCompletedBooking(updatedBooking);
+      } catch (fileErr) {
+        console.error("Invoice/Cash filing failed (non-critical):", fileErr);
+      }
     }
 
     res.status(200).json({
