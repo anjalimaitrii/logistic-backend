@@ -28,7 +28,13 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 export function registerRoutes(app: Application): void {
   // Shorthand guards
   const admin = [requireAuth, requireRole("admin")]; // must be logged in AND an admin
-  const loggedIn = [requireAuth];                    // any logged-in user (admin or client)
+  // The web panel's users: admins (and employees, who log in as admin) and clients.
+  // A driver token is NOT one of them — the driver app has its own /api/driver-app
+  // routes. Letting any token in here let a driver delete or create bookings and
+  // rewrite rate routes, goods types and locations.
+  const webUser = [requireAuth, requireRole("admin", "client")];
+  // Uploading files is shared: the driver app sends its POD photos here.
+  const anyUser = [requireAuth, requireRole("admin", "client", "driver")];
 
   // ── Public (no login needed) ──────────────────────────────────────────────
   // clientRoutes guards its own admin-only endpoints inside; login/password are public.
@@ -38,15 +44,17 @@ export function registerRoutes(app: Application): void {
   app.use("/api/travel-summary", travelSummaryRoutes);
   app.use("/api/driver-app", driverAppRoutes);
 
-  // ── Any logged-in user (admin or client) ──────────────────────────────────
-  app.use("/api/bookings", loggedIn, bookingRoutes);
-  app.use("/api/goods-types", loggedIn, goodsTypeRoutes);
+  // ── Web panel users (admin or client) ─────────────────────────────────────
+  app.use("/api/bookings", webUser, bookingRoutes);
+  app.use("/api/goods-types", webUser, goodsTypeRoutes);
   // Clients book too, and their form has the same cascade.
-  app.use("/api/locations", loggedIn, locationRoutes);
-  app.use("/api/routes", loggedIn, routeRoutes);
-  app.use("/api/notifications", loggedIn, notificationRoutes);
-  app.use("/api/chat", loggedIn, chatRoutes);
-  app.use("/api/upload", loggedIn, uploadRoutes);
+  app.use("/api/locations", webUser, locationRoutes);
+  app.use("/api/routes", webUser, routeRoutes);
+  app.use("/api/notifications", webUser, notificationRoutes);
+  app.use("/api/chat", webUser, chatRoutes);
+
+  // ── Web panel and driver app ──────────────────────────────────────────────
+  app.use("/api/upload", anyUser, uploadRoutes);
 
   // ── Admin only ────────────────────────────────────────────────────────────
   app.use("/api/companies", admin, companyRoutes);

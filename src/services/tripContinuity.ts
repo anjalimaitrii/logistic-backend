@@ -8,6 +8,7 @@ import { locationLabel, hasEmptyInterval } from "../lib/gapDetection.js";
 import { isCargoDone } from "../lib/tripStatus.js";
 import { closesOnAssign } from "../lib/assignmentClose.js";
 import { restoredTripStatus } from "../lib/reassignment.js";
+import { queuedJobActivation } from "../lib/queueActivation.js";
 import { getFreshVehiclePosition } from "../controllers/liveTrackingController.js";
 import { fileCompletedBooking } from "./completionRecords.js";
 
@@ -377,4 +378,69 @@ export async function promoteNextForDriver(
   });
 
   return { promoted: true };
+}
+
+/**
+ * The approval-side half of promotion. promoteNextForDriver runs when a trip
+ * COMPLETES and skips a queued job that is not approved yet; nothing came back
+ * for it once it was approved. A driver who had already finished their previous
+ * trip therefore never received the job: queued, approved, and invisible in the
+ * driver app (TRIP-014, TRIP-017).
+ *
+ * Called when a settlement is approved, and from the driver app's trip list so
+ * jobs stranded before this existed heal on the next refresh. Safe to call any
+ * number of times: it acts only when queuedJobActivation says the job may start.
+ */
+export async function activateQueuedIfReady(
+  bookingId: string
+): Promise<{ activated: boolean; reason?: string }> {
+  const assignment = await Assignment.findOne({ bookingId });
+  if (!assignment?.driverId) return { activated: false, reason: "no assignment" };
+  const driverId = assignment.driverId;
+
+  const [settlement, otherActive, firstQueued] = await Promise.all([
+    Settlement.findOne({ bookingId }).select("status").lean(),
+    Assignment.exists({
+      driverId,
+      queueStatus: "active",
+      bookingId: { $ne: assignment.bookingId },
+    }),
+    Assignment.findOne({ driverId, queueStatus: "queued" })
+      .sort({ sequence: 1, createdAt: 1 })
+      .select("_id")
+      .lean(),
+  ]);
+
+  const decision = queuedJobActivation({
+    queueStatus: assignment.queueStatus,
+    approved: settlement?.status === "Approved",
+    driverHasActiveTrip: Boolean(otherActive),
+    isNextInQueue: Boolean(firstQueued) && String((firstQueued as any)._id) === String(assignment._id),
+  });
+  if (!decision.activate) return { activated: false, reason: decision.reason };
+
+  // Conditional on still being queued, so two callers racing (approval and a
+  // driver-app refresh) cannot both activate it and both write the timeline.
+  const claimed = await Assignment.findOneAndUpdate(
+    { _id: assignment._id, queueStatus: "queued" },
+    { queueStatus: "active" }
+  );
+  if (!claimed) return { activated: false, reason: "already activated" };
+
+  await Driver.findByIdAndUpdate(driverId, {
+    $set: { driverStatus: "on_trip" },
+    $pull: { tripQueue: assignment.bookingId },
+  });
+  await Booking.findByIdAndUpdate(assignment.bookingId, {
+    $push: {
+      timeline: {
+        title: "Trip Activated",
+        description: "Approved while the driver was free — this trip is now active",
+        time: new Date(),
+        status: "completed",
+      },
+    },
+  });
+
+  return { activated: true };
 }

@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import mongoose from "mongoose";
 import Booking from "../models/Booking.js";
 import { invoiceGroupProblem } from "../lib/invoiceGroup.js";
-import { repairFileName } from "../lib/fileLinks.js";
+import { repairFileName, fileTypeFor } from "../lib/fileLinks.js";
 import { signedLink } from "../services/fileLinks.js";
 import Client from "../models/Client.js";
 import Notification from "../models/Notification.js";
@@ -296,6 +296,21 @@ async function withFleet(bookings: any[]): Promise<any[]> {
   }));
 }
 
+/**
+ * May this caller see a booking owned by `bookingClientId`? Admins see all; a
+ * client sees their own bookings and their company's — the same rule as the
+ * bookings list (getBookings).
+ */
+async function canSeeBooking(user: any, bookingClientId: unknown): Promise<boolean> {
+  if (user?.role === "admin") return true;
+  if (user?.role !== "client") return false;
+  const ownerId = String((bookingClientId as any)?._id ?? bookingClientId ?? "");
+  if (ownerId && ownerId === String(user.id)) return true;
+  if (!user.company || !ownerId) return false;
+  const owner: any = await Client.findById(ownerId).select("company").lean();
+  return String(owner?.company || "") === String(user.company);
+}
+
 export const getBookingById = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
@@ -303,6 +318,11 @@ export const getBookingById = async (req: Request, res: Response, next: NextFunc
 
     if (!booking) {
       res.status(404).json({ message: "Booking not found" });
+      return;
+    }
+
+    if (!(await canSeeBooking((req as any).user, booking.clientId))) {
+      res.status(403).json({ message: "Forbidden" });
       return;
     }
 
@@ -912,14 +932,9 @@ export const getBookingAttachments = async (req: Request, res: Response, next: N
       return;
     }
 
-    if (user?.role !== "admin") {
-      const owner: any = await Client.findById(booking.clientId).select("company").lean();
-      const sameClient = String(booking.clientId) === String(user?.id);
-      const sameCompany = !!user?.company && String(owner?.company || "") === String(user.company);
-      if (!sameClient && !sameCompany) {
-        res.status(403).json({ message: "Forbidden" });
-        return;
-      }
+    if (!(await canSeeBooking(user, booking.clientId))) {
+      res.status(403).json({ message: "Forbidden" });
+      return;
     }
 
     const files = await Promise.all(
@@ -927,7 +942,7 @@ export const getBookingAttachments = async (req: Request, res: Response, next: N
         .filter((a: any) => a?.url)
         .map(async (a: any) => ({
           name: repairFileName(a.name || ""),
-          type: a.type || "",
+          type: fileTypeFor(a.type, a.name || "", a.url),
           size: a.size || 0,
           url: await signedLink(a.url),
         }))

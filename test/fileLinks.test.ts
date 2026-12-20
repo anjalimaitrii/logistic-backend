@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { s3KeyOf, repairFileName } from "../src/lib/fileLinks.js";
+import { s3KeyOf, repairFileName, fileTypeFor } from "../src/lib/fileLinks.js";
 
 const BUCKET = "fleet-logistics";
 
@@ -40,4 +40,26 @@ test("a plain ASCII name is left alone", () => {
 test("a name that is really Latin-1 is left alone", () => {
   // "café" is valid on its own — re-reading it would break it, not fix it.
   assert.equal(repairFileName("café.pdf"), "café.pdf");
+});
+
+// Driver app builds up to 1.0.2 uploaded with no content type, so their files
+// are stored as octet-stream and the POD viewer would not preview them.
+test("a missing or generic type is read from the file name", () => {
+  assert.equal(fileTypeFor("", "a.JPG", ""), "image/jpeg");
+  assert.equal(fileTypeFor(undefined, "scan.jpeg", ""), "image/jpeg");
+  assert.equal(fileTypeFor("application/octet-stream", "p.webp", ""), "image/webp");
+  assert.equal(fileTypeFor("application/octet-stream", "doc.pdf", ""), "application/pdf");
+});
+
+test("without a usable name the type is read from the link, ignoring the query", () => {
+  assert.equal(fileTypeFor("application/octet-stream", "", "https://b.s3/job-attachments/k.png?X-Amz=1"), "image/png");
+});
+
+test("a real stored type is kept", () => {
+  assert.equal(fileTypeFor("image/png", "a.pdf", ""), "image/png");
+});
+
+test("an unknown extension leaves the stored type alone", () => {
+  assert.equal(fileTypeFor("", "noext", ""), "");
+  assert.equal(fileTypeFor("application/octet-stream", "a.heic", ""), "application/octet-stream");
 });

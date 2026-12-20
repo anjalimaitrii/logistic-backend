@@ -3,6 +3,7 @@ import Driver from "../models/Driver.js";
 import Assignment from "../models/Assignment.js";
 import Booking from "../models/Booking.js";
 import { isFinalLeg } from "../lib/tripStatus.js";
+import { DEFAULT_DRIVER_PASSWORD } from "../lib/driverPassword.js";
 
 export const createDriver = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -15,9 +16,6 @@ export const createDriver = async (req: Request, res: Response, next: NextFuncti
 };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-// Every driver logs in with this same fixed password; only email differs per driver.
-// Override via DRIVER_DEFAULT_PASSWORD in .env if this needs to change.
-const DEFAULT_DRIVER_PASSWORD = process.env.DRIVER_DEFAULT_PASSWORD || "Fleet@123";
 
 export const registerDriverCredentials = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -52,6 +50,8 @@ export const registerDriverCredentials = async (req: Request, res: Response, nex
 
     driver.email = email;
     driver.password = DEFAULT_DRIVER_PASSWORD;
+    // The starting password is shared; the driver app asks for their own at first login.
+    driver.mustChangePassword = true;
     await driver.save();
 
     const driverResponse = driver.toObject();

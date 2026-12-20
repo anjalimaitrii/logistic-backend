@@ -19,6 +19,7 @@ export interface IDriver {
   tripQueue: mongoose.Types.ObjectId[];
   needsTruckInspection: boolean;
   password?: string;
+  mustChangePassword?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -42,6 +43,8 @@ const DriverSchema: Schema = new Schema(
     tripQueue: [{ type: Schema.Types.ObjectId, ref: "Booking" }],
     needsTruckInspection: { type: Boolean, default: false },
     password: { type: String },
+    // True while the driver is still on the shared starting password.
+    mustChangePassword: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

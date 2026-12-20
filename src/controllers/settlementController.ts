@@ -155,6 +155,20 @@ export const createOrUpdateSettlement = async (req: Request, res: Response, next
       }
     }
 
+    // Approval is what lets a queued job reach the driver. If the driver is
+    // already free (previous trip done), start it now; otherwise it waits and
+    // the previous trip's completion promotes it. Every approval write, not just
+    // the first: the call is a no-op unless the job is queued and ready.
+    if (isApproval) {
+      try {
+        const { activateQueuedIfReady } = await import("../services/tripContinuity.js");
+        await activateQueuedIfReady(String(bookingId));
+      } catch (err) {
+        // The settlement is saved; the driver-app refresh retries this.
+        console.error("[Settlement] Could not activate the approved queued trip:", err);
+      }
+    }
+
     res.status(200).json({
       message: "Settlement processed successfully",
       settlement

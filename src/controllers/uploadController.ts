@@ -3,6 +3,7 @@ import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import { randomUUID } from "crypto";
 import path from "path";
 import { repairFileName } from "../lib/fileLinks.js";
+import { uploadFolder } from "../lib/uploadFolder.js";
 
 const s3 = new S3Client({
   region: process.env.AWS_REGION || "ap-south-1",
@@ -22,7 +23,11 @@ export const uploadFiles = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    const folder = (req.body.folder as string) || "job-attachments";
+    const folder = uploadFolder(req.body?.folder);
+    if (!folder) {
+      res.status(400).json({ error: "Files can't be uploaded to that folder." });
+      return;
+    }
 
     const uploaded = await Promise.all(
       files.map(async (file) => {
@@ -44,7 +49,9 @@ export const uploadFiles = async (req: Request, res: Response): Promise<void> =>
 
     res.status(200).json({ success: true, files: uploaded });
   } catch (error: any) {
+    // The storage provider's own message stays in the server log: it can name
+    // keys, buckets and settings that are nobody else's business.
     console.error("[Upload]", error.message);
-    res.status(500).json({ error: "File upload failed", detail: error.message });
+    res.status(500).json({ error: "File upload failed. Please try again." });
   }
 };

@@ -7,6 +7,12 @@ import { startNightAlertCron } from './services/nightAlertService.js';
 import { startTrakzeeSyncCron } from './services/trakzeeSync.js';
 import { startWeeklyBackupCron } from './services/weeklyBackup.js';
 
+// Login tokens are signed with this key; there is no built-in fallback.
+if (!process.env.JWT_SECRET) {
+  console.error('[startup] JWT_SECRET is not set. Refusing to start.');
+  process.exit(1);
+}
+
 connectDB();
 
 const PORT = process.env.PORT || 5000;

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { jwtSecret } from "../lib/jwtSecret.js";
 
 // req.user is filled in by requireAuth after verifying the login token
 export interface AuthedRequest extends Request {
@@ -15,7 +16,7 @@ export const requireAuth = (req: AuthedRequest, res: Response, next: NextFunctio
     return;
   }
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || "fallback_secret") as any;
+    const decoded = jwt.verify(token, jwtSecret()) as any;
     req.user = { id: decoded.id, role: decoded.role, email: decoded.email, company: decoded.company, accountType: decoded.accountType };
     next();
   } catch {

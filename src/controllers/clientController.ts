@@ -5,6 +5,21 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { sendClientWelcomeEmail, sendOTPEmail } from "../services/emailService.js";
 import { totalClientRecords, describeClientUsage } from "../lib/clientUsage.js";
+import { FirstLoginWindow } from "../lib/firstLoginWindow.js";
+import { LoginThrottle } from "../lib/loginThrottle.js";
+import { jwtSecret } from "../lib/jwtSecret.js";
+
+// After a login with the temporary password, the web's first-login screen may
+// set the new password once, from the same address, within 15 minutes, without
+// a token (see lib/firstLoginWindow.ts).
+const firstLogin = new FirstLoginWindow(15 * 60_000);
+const MIN_PASSWORD_LENGTH = 8; // the web's own rule on the first-login screen
+
+// Five wrong passwords for one email/phone lock it for fifteen minutes, as for
+// drivers. Keyed by what was typed, not by address: behind the hosting proxy
+// every browser shares one address.
+const FIFTEEN_MIN = 15 * 60_000;
+const loginThrottle = new LoginThrottle({ maxFailures: 5, windowMs: FIFTEEN_MIN, lockMs: FIFTEEN_MIN });
 
 // In-memory OTP store: email → { otp, expiresAt }
 const otpStore = new Map<string, { otp: string; expiresAt: number }>();
@@ -69,8 +84,18 @@ export const loginClient = async (req: Request, res: Response, next: NextFunctio
   try {
     const { identifier, password } = req.body;
 
-    if (!identifier || !password) {
+    // Text only: an object such as {"$ne": null} would be read as a query.
+    if (typeof identifier !== "string" || typeof password !== "string" || !identifier.trim() || !password) {
       res.status(400).json({ message: "Identifier (email/phone) and password are required" });
+      return;
+    }
+
+    const throttleKey = identifier.trim().toLowerCase();
+    const check = loginThrottle.check(throttleKey);
+    if (!check.allowed) {
+      res.status(429).json({
+        message: `Too many failed sign-in attempts. Try again in ${Math.ceil(check.retryAfterSec / 60)} minutes.`,
+      });
       return;
     }
 
@@ -80,6 +105,7 @@ export const loginClient = async (req: Request, res: Response, next: NextFunctio
     });
 
     if (!client) {
+      loginThrottle.fail(throttleKey);
       res.status(404).json({ message: "Client not found" });
       return;
     }
@@ -87,16 +113,20 @@ export const loginClient = async (req: Request, res: Response, next: NextFunctio
     // Check password
     const isMatch = await bcrypt.compare(password, client.password);
     if (!isMatch) {
+      loginThrottle.fail(throttleKey);
       res.status(401).json({ message: "Invalid credentials" });
       return;
     }
+    loginThrottle.succeed(throttleKey);
 
     // Generate Token — include role + company so the server can authorize & scope requests
     const token = jwt.sign(
       { id: client._id, email: client.email, role: "client", company: client.company },
-      process.env.JWT_SECRET || "fallback_secret",
+      jwtSecret(),
       { expiresIn: "7d" }
     );
+
+    if (client.mustChangePassword) firstLogin.open(String(client._id), req.ip || "unknown");
 
     // Remove password
     const clientData = client.toObject();
@@ -145,7 +175,7 @@ export const loginAdmin = async (req: Request, res: Response, next: NextFunction
 
     const token = jwt.sign(
       { role: "admin", email: match.email, name: match.name, accountType: match.accountType },
-      process.env.JWT_SECRET || "fallback_secret",
+      jwtSecret(),
       { expiresIn: "7d" }
     );
 
@@ -183,13 +213,46 @@ export const getClients = async (req: Request, res: Response, next: NextFunction
   }
 };
 
+// Who is calling, from an optional login token. Null when there is none or it is not valid.
+const callerOf = (req: Request): { id?: string; role?: string } | null => {
+  const header = req.headers?.authorization || "";
+  if (!header.startsWith("Bearer ")) return null;
+  try {
+    return jwt.verify(header.slice(7), jwtSecret()) as any;
+  } catch {
+    return null;
+  }
+};
+
+// PATCH /api/clients/:id/password — the client themself (own login token), an
+// admin, or the first-login screen right after the temporary password was used.
 export const updateClientPassword = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
-    const { newPassword } = req.body;
+    const { newPassword } = req.body ?? {};
 
-    if (!newPassword) {
+    if (typeof newPassword !== "string" || !newPassword) {
       res.status(400).json({ message: "New password is required" });
+      return;
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      return;
+    }
+
+    const caller = callerOf(req);
+    if (caller) {
+      const isSelf = caller.role === "client" && String(caller.id) === String(id);
+      if (!isSelf && caller.role !== "admin") {
+        res.status(403).json({ message: "Forbidden — you can only change your own password." });
+        return;
+      }
+    }
+
+    // No token: only the first-login screen, which a login with the temporary
+    // password opened. Checked before the lookup, so ids cannot be probed.
+    if (!caller && !firstLogin.consume(String(id), req.ip || "unknown")) {
+      res.status(401).json({ message: "Please log in again to change your password." });
       return;
     }
 
@@ -222,7 +285,8 @@ export const forgotPassword = async (req: Request, res: Response, next: NextFunc
     otpStore.set(email, { otp, expiresAt: Date.now() + 10 * 60 * 1000 }); // 10 min
 
     await sendOTPEmail({ toEmail: email, clientName: client.name, otp });
-    console.log(`✅ OTP sent to ${email}: ${otp}`);
+    // Never the code itself: anyone who can read the server log could reset the password.
+    console.log("[forgotPassword] reset code sent");
 
     res.status(200).json({ message: "OTP sent to your email" });
   } catch (error: any) {
