@@ -20,7 +20,7 @@ export async function retargetRunningTrip(opts: {
   nextBooking: any;
   truckNumber: string;
   truckId?: mongoose.Types.ObjectId | string;
-}): Promise<{ closedImmediately: boolean }> {
+}): Promise<{ closedImmediately: boolean; sameSpot: boolean }> {
   const { runningBooking, nextBooking, truckNumber, truckId } = opts;
 
   const drops = runningBooking.dropoffLocations || [];
@@ -99,41 +99,18 @@ export async function retargetRunningTrip(opts: {
     }
   );
 
-  // Closes on the spot ONLY when the new job starts where this trip already
-  // stands. With ground still to cover, that drive is this trip's last leg and
-  // the trip ends when the truck arrives — which onTripStarted detects, because
-  // trip 2 can only start at trip 2's pickup.
-  if (closeNow) {
-    // Every other completion path stamps where the truck finished; this one
-    // closed a trip without it, leaving the jobs screen reading "GPS unavailable
-    // at end". No distance is derived from this — it is the end-point marker.
-    const endCoords = await getFreshVehiclePosition(truckNumber);
-    const closed = await Booking.findByIdAndUpdate(
-      runningBooking._id,
-      {
-        $set: {
-          tripStatus: "completed",
-          tripEndedAt: new Date(),
-          ...(endCoords ? { tripEndCoords: endCoords } : {}),
-        },
-        $push: {
-          timeline: {
-            title: "Completed",
-            description: `${nextTripLabel} starts at this same point (${prevDrop || "the drop"}) — nothing left to drive`,
-            time: new Date(),
-            status: "completed",
-          },
-        },
-      },
-      { new: true }
-    );
-    await Assignment.updateOne({ bookingId: runningBooking._id }, { queueStatus: "completed" });
-    try {
-      await fileCompletedBooking(closed);
-    } catch (err) {
-      console.error("[TripContinuity] Invoice/Cash filing failed on assignment close:", err);
-    }
-  }
+  // Closes ONLY when the new job starts where this trip already stands. With
+  // ground still to cover, that drive is this trip's last leg and the trip ends
+  // when the truck arrives — which onTripStarted detects, because trip 2 can
+  // only start at trip 2's pickup.
+  //
+  // And even then not before the new job is approved: until approval the driver
+  // app keeps showing this trip, so the web keeps it open too. A job approved
+  // before it was assigned closes it right here; otherwise approval does
+  // (settlementController → closeSamePlacePredecessor).
+  const closedImmediately = closeNow
+    ? await closeSamePlacePredecessor(String(nextBooking._id), truckNumber)
+    : false;
 
   if (emptyInterval) {
     // upsert, not create: the unique index turns a repeat detection into a no-op
@@ -158,7 +135,89 @@ export async function retargetRunningTrip(opts: {
     );
   }
 
-  return { closedImmediately: closeNow };
+  return { closedImmediately, sameSpot: closeNow };
+}
+
+/**
+ * Closes the trip that was diverted to end at this job's pickup when the truck
+ * already stands there (lib/assignmentClose: cargo off, no empty interval) —
+ * once this job is approved, never before.
+ *
+ * Called when a job is approved, and on assignment for a job approved already.
+ * Safe to call any number of times: the close only applies to a trip that is
+ * still open, so a re-approval closes nothing twice. Returns whether it closed.
+ */
+export async function closeSamePlacePredecessor(
+  nextBookingId: string,
+  truckNumber?: string
+): Promise<boolean> {
+  const [predecessor, nextBooking, settlement]: any[] = await Promise.all([
+    Booking.findOne({
+      "lastPoint.fromBookingId": nextBookingId,
+      "lastPoint.source": "reassignment",
+      tripStatus: { $nin: ["completed", "delivered"] },
+    })
+      .select("tripStatus pickupLocations dropoffLocations lastPoint")
+      .lean(),
+    Booking.findById(nextBookingId).select("tripId pickupLocations").lean(),
+    Settlement.findOne({ bookingId: nextBookingId }).select("status").lean(),
+  ]);
+  if (!predecessor || !nextBooking || settlement?.status !== "Approved") return false;
+
+  const drops = predecessor.dropoffLocations || [];
+  const prevDrop = locationLabel(drops[drops.length - 1]);
+  // Judged on the trip as it stood when the job was assigned (prevTripStatus),
+  // so this closes exactly the trips that assignment used to close.
+  const sameSpot = closesOnAssign({
+    tripStatus: predecessor.lastPoint?.prevTripStatus || predecessor.tripStatus,
+    pickupCount: (predecessor.pickupLocations || []).length,
+    dropoffCount: drops.length,
+    prevDropLabel: prevDrop,
+    nextPickupLabel: locationLabel((nextBooking.pickupLocations || [])[0]),
+  });
+  if (!sameSpot) return false;
+
+  const nextTripLabel = nextBooking.tripId || `#${String(nextBooking._id).slice(-6).toUpperCase()}`;
+  let truck = truckNumber;
+  if (!truck) {
+    const prevAssignment: any = await Assignment.findOne({ bookingId: predecessor._id })
+      .select("truckNumber")
+      .lean();
+    truck = prevAssignment?.truckNumber;
+  }
+
+  // Every other completion path stamps where the truck finished; this one
+  // closed a trip without it, leaving the jobs screen reading "GPS unavailable
+  // at end". No distance is derived from this — it is the end-point marker.
+  const endCoords = truck ? await getFreshVehiclePosition(truck) : null;
+  const closed = await Booking.findOneAndUpdate(
+    { _id: predecessor._id, tripStatus: { $nin: ["completed", "delivered"] } },
+    {
+      $set: {
+        tripStatus: "completed",
+        tripEndedAt: new Date(),
+        ...(endCoords ? { tripEndCoords: endCoords } : {}),
+      },
+      $push: {
+        timeline: {
+          title: "Completed",
+          description: `${nextTripLabel} starts at this same point (${prevDrop || "the drop"}) — nothing left to drive`,
+          time: new Date(),
+          status: "completed",
+        },
+      },
+    },
+    { new: true }
+  );
+  if (!closed) return false;
+
+  await Assignment.updateOne({ bookingId: predecessor._id }, { queueStatus: "completed" });
+  try {
+    await fileCompletedBooking(closed);
+  } catch (err) {
+    console.error("[TripContinuity] Invoice/Cash filing failed on same-place close:", err);
+  }
+  return true;
 }
 
 /**

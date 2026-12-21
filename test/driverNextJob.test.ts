@@ -161,39 +161,26 @@ test("before the next job is approved the driver sees no change: a diverted trip
   assert.equal(after.data[0].booking.emptyLegs.length, 1);
 });
 
-// ── A trip closed the moment the next job was assigned at its last drop ──────
+// ── The next job starts at this trip's last drop ────────────────────────────
 
-const closedAtAssign = (prev: string) => booking("t28", "completed", {
-  lastPoint: { label: "Serenje (NEXT pickup)", source: "reassignment", fromBookingId: "next", prevTripStatus: prev },
+test("a trip whose next job starts at its last drop shows as it stands, without naming that pickup, until the job is approved", async () => {
+  const atDrop = (status: string) => booking("t28", status, {
+    lastPoint: { label: "Serenje (NEXT pickup)", source: "reassignment", prevTripStatus: status },
+  });
+
+  for (const status of ["offloading", "returning"]) {
+    const before = await listTrips({ active: [active(atDrop(status))], queued: queuedJob, approved: ["t28"] });
+    assert.equal(before.nextJob, null);
+    assert.equal(before.data[0].booking.tripStatus, status);
+    assert.equal(before.data[0].booking.lastPoint, undefined, `${status}: the next pickup is not named early`);
+  }
 });
 
-const listWithNoActive = async (opts: { closed: any | null; ownedByDriver?: boolean }) => {
-  mock.method(Assignment, "exists", (filter: any) =>
-    query(filter?.queueStatus === "active" ? null : opts.ownedByDriver === false ? null : { _id: "a28" }));
-  mock.method(Assignment, "find", () => query([]));
-  mock.method(Assignment, "findOne", () => query({ _id: "a-next", queueStatus: "queued", truckNumber: "T1", bookingId: "next" }));
-  mock.method(Booking, "findOne", () => query(opts.closed));
-  mock.method(Settlement, "find", () => query([]));
-  mock.method(Settlement, "exists", () => query(null)); // the next job is not approved yet
-  mock.method(TripGap, "find", () => query([]));
-  const res = fakeRes();
-  await getDriverTrips({ user: DRIVER } as any, res, (e: unknown) => { throw e; });
-  return res.body;
-};
-
-test("a trip closed when the next job was assigned at its last drop still shows, as it stood, until that job is approved", async () => {
-  const body = await listWithNoActive({ closed: closedAtAssign("offloading") });
-  assert.equal(body.nextJob, null);
-  assert.equal(body.data.length, 1, "the driver's screen does not go blank");
-  assert.equal(body.data[0].booking.tripId, "T28");
-  assert.equal(body.data[0].booking.tripStatus, "offloading");
-  assert.equal(body.data[0].booking.lastPoint, undefined);
-
-  const returning = await listWithNoActive({ closed: closedAtAssign("returning") });
-  assert.equal(returning.data[0].booking.tripStatus, "returning");
-});
-
-test("no such trip, or one that is not this driver's: nothing is invented", async () => {
-  assert.deepEqual((await listWithNoActive({ closed: null })).data, []);
-  assert.deepEqual((await listWithNoActive({ closed: closedAtAssign("offloading"), ownedByDriver: false })).data, []);
+test("a diverted trip that still has cargo aboard keeps its diversion note, as before", async () => {
+  const midTrip = booking("t28", "offloading_1", {
+    dropoffLocations: [{}, {}],
+    lastPoint: { label: "Serenje (NEXT pickup)", source: "reassignment", prevTripStatus: "offloading_1" },
+  });
+  const body = await listTrips({ active: [active(midTrip)], queued: queuedJob, approved: ["t28"] });
+  assert.equal(body.data[0].booking.lastPoint.label, "Serenje (NEXT pickup)");
 });

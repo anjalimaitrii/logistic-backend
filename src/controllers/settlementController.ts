@@ -160,6 +160,15 @@ export const createOrUpdateSettlement = async (req: Request, res: Response, next
     // the previous trip's completion promotes it. Every approval write, not just
     // the first: the call is a no-op unless the job is queued and ready.
     if (isApproval) {
+      // A trip whose last drop is this job's pickup closes now, on approval —
+      // not when this job was assigned — so web and driver app change together.
+      // Its own try: a failure here must not skip the activation attempt below.
+      try {
+        const { closeSamePlacePredecessor } = await import("../services/tripContinuity.js");
+        await closeSamePlacePredecessor(String(bookingId));
+      } catch (err) {
+        console.error("[Settlement] Could not close the trip ending at this job's pickup:", err);
+      }
       try {
         const { activateQueuedIfReady } = await import("../services/tripContinuity.js");
         await activateQueuedIfReady(String(bookingId));

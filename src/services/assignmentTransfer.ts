@@ -94,13 +94,13 @@ export async function acquireBookingForDriver(opts: {
     const nextBooking = await Booking.findById(bookingId);
 
     if (runningBooking && nextBooking) {
-      const { closedImmediately } = await retargetRunningTrip({
+      const { closedImmediately, sameSpot } = await retargetRunningTrip({
         runningBooking, nextBooking, truckNumber, truckId,
       });
       // Only mark the driver as repositioning when there is ground to cover. If
-      // the next job starts where the truck already stands, that trip is already
-      // closed and the driver is simply between jobs.
-      if (!closedImmediately) {
+      // the next job starts where the truck already stands, the driver stays as
+      // they are until that job is approved, which is when that trip closes.
+      if (!sameSpot) {
         await Driver.findByIdAndUpdate(driverId, { driverStatus: "repositioning" });
       }
       closedOnAssign = closedImmediately;

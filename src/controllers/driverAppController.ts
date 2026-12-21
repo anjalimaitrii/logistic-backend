@@ -277,51 +277,21 @@ export const getDriverTrips = async (req: AuthedRequest, res: Response, next: Ne
     // Until the accountant approves the next job, the driver sees no change.
     const hidden = new Set<any>();
 
-    // When the next job starts where this trip ended, ops assigning it closes
-    // this trip on the spot (lib/assignmentClose) and it would vanish from the
-    // driver's screen before the job is even approved. Keep sending it, as it
-    // stood, until that job is approved and becomes the driver's job.
-    if (trips.length === 0 && !nextJob && driverId) {
-      const firstQueued: any = await Assignment.findOne({ driverId, queueStatus: "queued" })
-        .sort({ sequence: 1, createdAt: 1 })
-        .select("bookingId truckNumber")
-        .lean();
-      const queuedBookingId = firstQueued?.bookingId?._id ?? firstQueued?.bookingId;
-      if (queuedBookingId) {
-        const closed: any = await Booking.findOne({
-          "lastPoint.fromBookingId": queuedBookingId,
-          "lastPoint.source": "reassignment",
-          tripStatus: "completed",
-        })
-          .select(TRIP_FIELDS)
-          .populate({ path: "clientId", select: CLIENT_FIELDS })
-          .lean();
-        const owned = closed ? await Assignment.exists({ bookingId: closed._id, driverId }) : null;
-        if (closed && owned) {
-          const drops = count(closed.dropoffLocations);
-          const multi = count(closed.pickupLocations) > 1 || drops > 1;
-          const prev = norm(closed.lastPoint?.prevTripStatus);
-          closed.tripStatus = prev && prev !== "repositioning" ? prev : multi ? `offloading_${drops}` : "offloading";
-          closed.lastPoint = undefined;
-          hidden.add(closed);
-          trips.push({
-            assignment: { _id: owned._id, queueStatus: "completed", truckNumber: firstQueued.truckNumber },
-            booking: closed,
-          });
-        }
-      }
-    }
-
     // A trip ops diverted to the next job's pickup (web: Repositioning) is sent
     // as it stood before — Offloaded or Returning — without the new empty run.
+    // A trip whose last drop IS that pickup stays Offloaded/Returning on the web
+    // too until approval; it is sent without the diversion note as well, which
+    // would otherwise name the next job's pickup early.
     if (!nextJob) {
       for (const t of trips) {
         const b: any = t.booking;
-        if (b.lastPoint?.source !== "reassignment" || norm(b.tripStatus) !== "repositioning") continue;
-        const drops = count(b.dropoffLocations);
-        const multi = count(b.pickupLocations) > 1 || drops > 1;
-        const prev = norm(b.lastPoint.prevTripStatus);
-        b.tripStatus = prev && prev !== "repositioning" ? prev : multi ? `offloading_${drops}` : "offloading";
+        if (b.lastPoint?.source !== "reassignment" || !cargoOff(b)) continue;
+        if (norm(b.tripStatus) === "repositioning") {
+          const drops = count(b.dropoffLocations);
+          const multi = count(b.pickupLocations) > 1 || drops > 1;
+          const prev = norm(b.lastPoint.prevTripStatus);
+          b.tripStatus = prev && prev !== "repositioning" ? prev : multi ? `offloading_${drops}` : "offloading";
+        }
         b.lastPoint = undefined;
         hidden.add(b);
       }
