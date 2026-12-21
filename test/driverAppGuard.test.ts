@@ -78,7 +78,7 @@ test("a driver cannot move a job that is not their active assignment", async () 
   const res = await call(DRIVER, { tripStatus: "arrived" });
   assert.equal(res.code, 403);
   assert.equal(res.body.message, "This job is not assigned to you.");
-  assert.deepEqual(seen[0], { bookingId: "b1", driverId: "d1", queueStatus: "active" });
+  assert.deepEqual(seen[0], { bookingId: "b1", driverId: "d1", queueStatus: { $in: ["active", "queued"] } });
   assert.equal(writes.length, 0);
 });
 

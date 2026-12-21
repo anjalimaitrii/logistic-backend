@@ -4,12 +4,14 @@ import Driver from "../models/Driver.js";
 import Assignment from "../models/Assignment.js";
 import Booking from "../models/Booking.js";
 import Settlement from "../models/Settlement.js";
+import TripGap from "../models/TripGap.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { getFreshVehiclePosition } from "./liveTrackingController.js";
-import { driverStatusFor, isLastOffloading } from "../lib/tripStatus.js";
+import { driverStatusFor, isCargoDone, isLastOffloading } from "../lib/tripStatus.js";
 import { checkDriverStep, driverStepLabel, driverTripRank, isRunningCargo } from "../lib/driverStep.js";
 import { parseDriverReceipt } from "../lib/driverReceipt.js";
+import { driverEmptyLegs } from "../lib/driverEmptyLegs.js";
 import { LoginThrottle } from "../lib/loginThrottle.js";
 import { DEFAULT_DRIVER_PASSWORD } from "../lib/driverPassword.js";
 import { jwtSecret } from "../lib/jwtSecret.js";
@@ -188,7 +190,9 @@ export const getDriverMe = async (req: AuthedRequest, res: Response, next: NextF
 
 // What the app shows of a booking — nothing more. No freight amount, advance,
 // invoice numbers, timeline, or the client's account (id, email, flags).
-const TRIP_FIELDS = "tripId tripStatus pickupLocations dropoffLocations cargoDetails lastPoint.label lastPoint.source clientId";
+// lastPoint.prevTripStatus: where the trip stood before a new job diverted it,
+// so the app can keep showing that until the new job is approved.
+const TRIP_FIELDS = "tripId tripStatus pickupLocations dropoffLocations cargoDetails lastPoint.label lastPoint.source lastPoint.prevTripStatus clientId";
 const CLIENT_FIELDS = "name contact -_id";
 
 // GET /api/driver-app/trips
@@ -248,19 +252,111 @@ export const getDriverTrips = async (req: AuthedRequest, res: Response, next: Ne
           queueStatus: a.queueStatus,
           truckNumber: a.truckNumber
         },
-        booking: a.bookingId
+        booking: a.bookingId as any
       }));
 
-    res.status(200).json({ data: trips });
+    // The next job. A job handed to a busy driver waits in their queue; once
+    // the cargo of everything they are on is off, the first queued job is sent
+    // too — if the accountant has approved it — so the driver sees where to go
+    // next and can start it. Before approval the driver sees no change.
+    const cargoOff = (b: any) => isCargoDone(b.tripStatus, count(b.pickupLocations), count(b.dropoffLocations));
+    let nextJob: { assignment: any; booking: any } | null = null;
+    if (trips.every((t) => cargoOff(t.booking))) {
+      const queued: any = await Assignment.findOne({ driverId, queueStatus: "queued" })
+        .sort({ sequence: 1, createdAt: 1 })
+        .populate({ path: "bookingId", select: TRIP_FIELDS, populate: { path: "clientId", select: CLIENT_FIELDS } })
+        .lean();
+      if (queued?.bookingId && (await Settlement.exists({ bookingId: queued.bookingId._id, status: "Approved" }))) {
+        nextJob = {
+          assignment: { _id: queued._id, queueStatus: queued.queueStatus, truckNumber: queued.truckNumber },
+          booking: queued.bookingId,
+        };
+      }
+    }
+
+    // Until the accountant approves the next job, the driver sees no change.
+    const hidden = new Set<any>();
+
+    // When the next job starts where this trip ended, ops assigning it closes
+    // this trip on the spot (lib/assignmentClose) and it would vanish from the
+    // driver's screen before the job is even approved. Keep sending it, as it
+    // stood, until that job is approved and becomes the driver's job.
+    if (trips.length === 0 && !nextJob && driverId) {
+      const firstQueued: any = await Assignment.findOne({ driverId, queueStatus: "queued" })
+        .sort({ sequence: 1, createdAt: 1 })
+        .select("bookingId truckNumber")
+        .lean();
+      const queuedBookingId = firstQueued?.bookingId?._id ?? firstQueued?.bookingId;
+      if (queuedBookingId) {
+        const closed: any = await Booking.findOne({
+          "lastPoint.fromBookingId": queuedBookingId,
+          "lastPoint.source": "reassignment",
+          tripStatus: "completed",
+        })
+          .select(TRIP_FIELDS)
+          .populate({ path: "clientId", select: CLIENT_FIELDS })
+          .lean();
+        const owned = closed ? await Assignment.exists({ bookingId: closed._id, driverId }) : null;
+        if (closed && owned) {
+          const drops = count(closed.dropoffLocations);
+          const multi = count(closed.pickupLocations) > 1 || drops > 1;
+          const prev = norm(closed.lastPoint?.prevTripStatus);
+          closed.tripStatus = prev && prev !== "repositioning" ? prev : multi ? `offloading_${drops}` : "offloading";
+          closed.lastPoint = undefined;
+          hidden.add(closed);
+          trips.push({
+            assignment: { _id: owned._id, queueStatus: "completed", truckNumber: firstQueued.truckNumber },
+            booking: closed,
+          });
+        }
+      }
+    }
+
+    // A trip ops diverted to the next job's pickup (web: Repositioning) is sent
+    // as it stood before — Offloaded or Returning — without the new empty run.
+    if (!nextJob) {
+      for (const t of trips) {
+        const b: any = t.booking;
+        if (b.lastPoint?.source !== "reassignment" || norm(b.tripStatus) !== "repositioning") continue;
+        const drops = count(b.dropoffLocations);
+        const multi = count(b.pickupLocations) > 1 || drops > 1;
+        const prev = norm(b.lastPoint.prevTripStatus);
+        b.tripStatus = prev && prev !== "repositioning" ? prev : multi ? `offloading_${drops}` : "offloading";
+        b.lastPoint = undefined;
+        hidden.add(b);
+      }
+    }
+
+    // Empty runs in each route, placed as on the web job view (lib/driverEmptyLegs).
+    const shown = [...trips.map((t) => t.booking), ...(nextJob ? [nextJob.booking] : [])];
+    if (shown.length) {
+      const ids = shown.map((b: any) => b._id);
+      const [legSettlements, gaps] = await Promise.all([
+        Settlement.find({ bookingId: { $in: ids } }).select("bookingId extraLegs").lean(),
+        TripGap.find({ $or: [{ prevBookingId: { $in: ids } }, { nextBookingId: { $in: ids } }] })
+          .select("prevBookingId nextBookingId fromLabel toLabel status claimedByBookingId")
+          .lean(),
+      ]);
+      const savedLegs = new Map((legSettlements as any[]).map((st) => [String(st.bookingId), st.extraLegs || []]));
+      for (const b of shown) {
+        const legs = driverEmptyLegs({ bookingId: String(b._id), extraLegs: savedLegs.get(String(b._id)), gaps: gaps as any[] });
+        b.emptyLegs = hidden.has(b) ? legs.filter((l) => l.kind !== "transit") : legs;
+      }
+    }
+
+    res.status(200).json({ data: trips, nextJob });
   } catch (error) {
     next(error);
   }
 };
 
 // PATCH /api/driver-app/trips/:bookingId/status
-// A driver moves only their own approved, active job, only through the cargo
-// steps, and only forward (rule: lib/driverStep.ts). Return, repositioning and
-// completion are recorded by the fleet team from the web panel.
+// A driver moves only their own approved job, only through the cargo steps, and
+// only forward (rule: lib/driverStep.ts). Besides their active job, they may
+// press Trip Start on their NEXT job — the first in their queue — once the
+// cargo of the current one is off; starting it does what starting it from the
+// web does (closes the trip diverted to this pickup, makes this one active).
+// Return, repositioning and completion are recorded by the fleet team.
 export const updateDriverTripStatus = async (req: AuthedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { bookingId } = req.params;
@@ -271,11 +367,12 @@ export const updateDriverTripStatus = async (req: AuthedRequest, res: Response, 
       return;
     }
 
-    const assignment = await Assignment.findOne({ bookingId, driverId: req.user.id, queueStatus: "active" });
+    const assignment = await Assignment.findOne({ bookingId, driverId: req.user.id, queueStatus: { $in: ["active", "queued"] } });
     if (!assignment) {
       res.status(403).json({ message: "This job is not assigned to you." });
       return;
     }
+    const isNextJob = assignment.queueStatus === "queued";
 
     const booking = await Booking.findById(bookingId)
       .select("tripId tripStatus pickupLocations dropoffLocations")
@@ -307,6 +404,22 @@ export const updateDriverTripStatus = async (req: AuthedRequest, res: Response, 
       return;
     }
 
+    // A queued job only ever takes Trip Start, and only the first one in line.
+    if (isNextJob) {
+      if (step !== "started") {
+        res.status(409).json({ message: "Start this job first." });
+        return;
+      }
+      const first = await Assignment.findOne({ driverId: req.user.id, queueStatus: "queued" })
+        .sort({ sequence: 1, createdAt: 1 })
+        .select("_id")
+        .lean();
+      if (!first || String((first as any)._id) !== String(assignment._id)) {
+        res.status(409).json({ message: "This is not your next job yet." });
+        return;
+      }
+    }
+
     // One truck, one driver, one running job: no second Trip Start while the
     // driver or the truck still carries another trip's cargo. A trip whose last
     // drop is done does not count — starting the next one closes it.
@@ -318,9 +431,15 @@ export const updateDriverTripStatus = async (req: AuthedRequest, res: Response, 
       })
         .populate({ path: "bookingId", select: "tripId tripStatus pickupLocations dropoffLocations" })
         .lean();
+      // The next job waits until every other trip's cargo is off (a trip not
+      // started yet counts as work left); an active job only for running cargo.
+      const blocks = (b: any) =>
+        isNextJob
+          ? !isCargoDone(b.tripStatus, count(b.pickupLocations), count(b.dropoffLocations))
+          : isRunningCargo(b.tripStatus, count(b.pickupLocations), count(b.dropoffLocations));
       const busy = others
         .map((a) => a.bookingId as any)
-        .find((b) => b && isRunningCargo(b.tripStatus, count(b.pickupLocations), count(b.dropoffLocations)));
+        .find((b) => b && blocks(b));
       if (busy) {
         const at = driverStepLabel(busy.tripStatus, count(busy.pickupLocations), count(busy.dropoffLocations));
         res.status(409).json({ message: `Finish ${busy.tripId || "your current trip"} first: it is at "${at}".` });

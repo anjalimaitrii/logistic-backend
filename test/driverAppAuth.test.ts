@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import Driver from "../src/models/Driver.js";
 import Assignment from "../src/models/Assignment.js";
 import Settlement from "../src/models/Settlement.js";
+import TripGap from "../src/models/TripGap.js";
 import { loginDriver, requireActiveDriver, getDriverTrips } from "../src/controllers/driverAppController.js";
 
 process.env.JWT_SECRET ||= "test-only-secret";
@@ -137,6 +138,7 @@ test("the trip list asks only for what the app shows and puts the job being driv
     { _id: "a3", queueStatus: "active", truckNumber: "T", bookingId: booking("driving", "loading") },
   ], seen));
   mock.method(Settlement, "find", () => query([{ bookingId: "done" }, { bookingId: "next" }, { bookingId: "driving" }]));
+  mock.method(TripGap, "find", () => query([]));
 
   const res = fakeRes();
   await getDriverTrips({ user: { id: "d1", role: "driver" } } as any, res, (e: unknown) => { throw e; });
